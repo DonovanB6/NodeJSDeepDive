@@ -1,5 +1,6 @@
 const path = require("path");
 const fs = require("fs");
+const crypto = require("crypto");
 const https = require("https");
 
 const express = require("express");
@@ -17,6 +18,15 @@ const morgan = require("morgan");
 const errorController = require("./controllers/error");
 const User = require("./models/user");
 
+for (const name of ["MONGO_USER", "MONGO_PASS", "MONGO_DEFAULT_DB", "SESSION_SECRET", "STRIPE_KEY"]) {
+  if (!process.env[name]) {
+    throw new Error(`Set ${name} (see .env.example)`);
+  }
+}
+
+// Strips query operators such as {"$ne": null} from anything a request puts in a filter.
+mongoose.set("sanitizeFilter", true);
+
 const MONGODB_URI = `mongodb+srv://${process.env.MONGO_USER}:${process.env.MONGO_PASS}@node-complete.ioxmksj.mongodb.net/${process.env.MONGO_DEFAULT_DB}`;
 
 const app = express();
@@ -29,25 +39,24 @@ const csrfProtection = csrf();
 //const privateKey = fs.readFileSync("server.key");
 //const certificate = fs.readFileSync("server.cert");
 
+// The stored extension comes from this list, never from the uploaded file name.
+const IMAGE_EXTENSIONS = {
+  "image/png": ".png",
+  "image/jpg": ".jpg",
+  "image/jpeg": ".jpg",
+};
+
 const fileStorage = multer.diskStorage({
   destination: (req, file, cb) => {
     cb(null, "images");
   },
   filename: (req, file, cb) => {
-    cb(null, new Date().toISOString() + "-" + file.originalname);
+    cb(null, crypto.randomUUID() + IMAGE_EXTENSIONS[file.mimetype]);
   },
 });
 
 const fileFilter = (req, file, cb) => {
-  if (
-    file.mimetype === "image/png" ||
-    file.mimetype === "image/jpg" ||
-    file.mimetype === "image/jpeg"
-  ) {
-    cb(null, true);
-  } else {
-    cb(null, false);
-  }
+  cb(null, Object.hasOwn(IMAGE_EXTENSIONS, file.mimetype));
 };
 
 app.set("view engine", "ejs");
@@ -67,16 +76,26 @@ app.use(compression());
 app.use(morgan("combined", { stream: accessLogStream }));
 
 app.use(bodyParser.urlencoded({ extended: false }));
-app.use(multer({ storage: fileStorage, fileFilter }).single("image"));
 app.use(express.static(path.join(__dirname, "public")));
 app.use("/images", express.static(path.join(__dirname, "images")));
 app.use(
   session({
-    secret: "my secret",
+    secret: process.env.SESSION_SECRET,
     resave: false,
     saveUninitialized: false,
     store: store,
+    cookie: { httpOnly: true, sameSite: "lax", secure: "auto" },
   })
+);
+
+// Only signed-in users can upload. This has to run before the CSRF check, which reads the form body.
+const upload = multer({
+  storage: fileStorage,
+  fileFilter,
+  limits: { fileSize: 5 * 1024 * 1024 },
+}).single("image");
+app.use("/admin", (req, res, next) =>
+  req.session.isLoggedIn ? upload(req, res, next) : next()
 );
 
 app.use(csrfProtection);

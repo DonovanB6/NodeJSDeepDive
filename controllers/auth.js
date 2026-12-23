@@ -1,6 +1,7 @@
 const User = require("../models/user");
 const bcrypt = require("bcryptjs");
 const crypto = require("crypto");
+const mongoose = require("mongoose");
 const nodemailer = require("nodemailer");
 const mg = require("nodemailer-mailgun-transport");
 const { validationResult } = require("express-validator");
@@ -65,7 +66,7 @@ exports.postLogin = (req, res, next) => {
       errorMessage: errors.array()[0].msg,
       oldInput: {
         email: email,
-        password: password,
+        password: "",
       },
       validationErrors: errors.array(),
     });
@@ -79,7 +80,7 @@ exports.postLogin = (req, res, next) => {
           errorMessage: "Invalid email or password",
           oldInput: {
             email: email,
-            password: password,
+            password: "",
           },
           validationErrors: [],
         });
@@ -88,11 +89,19 @@ exports.postLogin = (req, res, next) => {
         .compare(password, user.password)
         .then((doMatch) => {
           if (doMatch) {
-            req.session.isLoggedIn = true;
-            req.session.user = user;
-            return req.session.save((err) => {
-              console.log(err);
-              res.redirect("/");
+            // A new session id at login stops session fixation.
+            return req.session.regenerate((err) => {
+              if (err) {
+                return next(err);
+              }
+              req.session.isLoggedIn = true;
+              req.session.user = { _id: user._id };
+              req.session.save((err) => {
+                if (err) {
+                  return next(err);
+                }
+                res.redirect("/");
+              });
             });
           }
           return res.status(422).render("auth/login", {
@@ -101,7 +110,7 @@ exports.postLogin = (req, res, next) => {
             errorMessage: "Invalid email or password",
             oldInput: {
               email: email,
-              password: password,
+              password: "",
             },
             validationErrors: [],
           });
@@ -130,8 +139,8 @@ exports.postSignup = (req, res, next) => {
       errorMessage: errors.array()[0].msg,
       oldInput: {
         email: email,
-        password: password,
-        confirmPassword: req.body.confirmPassword,
+        password: "",
+        confirmPassword: "",
       },
       validationErrors: errors.array(),
     });
@@ -184,35 +193,42 @@ exports.getReset = (req, res, next) => {
 };
 
 exports.postReset = (req, res, next) => {
+  const email = req.body.email;
+  if (!validationResult(req).isEmpty()) {
+    req.flash("error", "Please enter a valid email.");
+    return res.redirect("/reset");
+  }
   crypto.randomBytes(32, (err, buffer) => {
     if (err) {
       console.log(err);
       return res.redirect("/reset");
     }
     const token = buffer.toString("hex");
-    User.findOne({ email: req.body.email })
+    User.findOne({ email: email })
       .then((user) => {
+        // The response is the same either way, so it doesn't reveal who has an account.
+        res.redirect("/");
         if (!user) {
-          req.flash("error", "No account with that email found.");
-          return res.redirect("/reset");
+          return;
         }
         user.resetToken = token;
-        user.resetTokenExpiration = Date.now() + 36000000;
-        return user.save();
-      })
-      .then((result) => {
-        res.redirect("/");
-        nodemailerMailgun.sendMail({
-          from: "shop@nodeTest.com",
-          to: req.body.email,
-          subject: "Password Reset",
-          html: `
+        user.resetTokenExpiration = Date.now() + 3600000;
+        return user.save().then(() =>
+          nodemailerMailgun.sendMail({
+            from: "shop@nodeTest.com",
+            to: user.email,
+            subject: "Password Reset",
+            html: `
         <p> You requested a password reset</p>
         <p> Click this <a href="http://localhost:3000/reset/${token}"> link</a> to set a new password. </p>
         `,
-        });
+          })
+        );
       })
       .catch((err) => {
+        if (res.headersSent) {
+          return console.log(err);
+        }
         const error = new Error(err);
         error.httpStatusCode = 500;
         return next(error);
@@ -229,9 +245,13 @@ exports.getNewPassword = (req, res, next) => {
   }
   User.findOne({
     resetToken: token,
-    resetTokenExpiration: { $gt: Date.now() },
+    resetTokenExpiration: mongoose.trusted({ $gt: Date.now() }),
   })
     .then((user) => {
+      if (!user) {
+        req.flash("error", "That reset link is invalid or has expired.");
+        return res.redirect("/reset");
+      }
       res.render("auth/newPassword", {
         path: "/newPassword",
         pageTitle: "New Password",
@@ -251,24 +271,30 @@ exports.postNewPassword = (req, res, next) => {
   const newPassword = req.body.password;
   const userId = req.body.userId;
   const passwordToken = req.body.passwordToken;
-  let resetUser;
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) {
+    req.flash("error", errors.array()[0].msg);
+    return res.redirect("/reset");
+  }
   User.findOne({
     resetToken: passwordToken,
-    resetTokenExpiration: { $gt: Date.now() },
+    resetTokenExpiration: mongoose.trusted({ $gt: Date.now() }),
     _id: userId,
   })
     .then((user) => {
-      resetUser = user;
-      return bcrypt.hash(newPassword, 12);
-    })
-    .then((hashedPassword) => {
-      resetUser.password = hashedPassword;
-      resetUser.resetToken = undefined;
-      resetUser.resetTokenExpiration = undefined;
-      return resetUser.save();
-    })
-    .then((result) => {
-      res.redirect("/login");
+      if (!user) {
+        req.flash("error", "That reset link is invalid or has expired.");
+        return res.redirect("/reset");
+      }
+      return bcrypt
+        .hash(newPassword, 12)
+        .then((hashedPassword) => {
+          user.password = hashedPassword;
+          user.resetToken = undefined;
+          user.resetTokenExpiration = undefined;
+          return user.save();
+        })
+        .then(() => res.redirect("/login"));
     })
     .catch((err) => {
       const error = new Error(err);

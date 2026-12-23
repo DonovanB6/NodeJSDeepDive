@@ -73,10 +73,34 @@ router.post("/logout", authController.postLogout);
 
 router.get("/reset", authController.getReset);
 
-router.post("/reset", authController.postReset);
+router.post(
+  "/reset",
+  [check("email").isString().bail().isEmail().normalizeEmail()],
+  authController.postReset
+);
 
 router.get("/reset/:token", authController.getNewPassword);
 
-router.post("/newPassword", authController.postNewPassword);
+router.post(
+  "/newPassword",
+  [
+    body("passwordToken", "That reset link is invalid or has expired.")
+      .isString()
+      .isHexadecimal()
+      .isLength({ min: 64, max: 64 }),
+    body("userId", "That reset link is invalid or has expired.")
+      .isString()
+      .isMongoId(),
+    body(
+      "password",
+      "Please enter a password with only numbers and text that is longer than 5 charaters."
+    )
+      .isString()
+      .isLength({ min: 5 })
+      .isAlphanumeric()
+      .trim(),
+  ],
+  authController.postNewPassword
+);
 
 module.exports = router;

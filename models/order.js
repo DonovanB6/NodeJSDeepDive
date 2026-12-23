@@ -3,6 +3,8 @@ const mongoose = require("mongoose");
 const Schema = mongoose.Schema;
 
 const orderSchema = new Schema({
+  // The Stripe Checkout session that paid for the order. Unique, so a payment makes only one order.
+  stripeSessionId: { type: String, unique: true, sparse: true },
   products: [
     {
       product: { type: Object, required: true },

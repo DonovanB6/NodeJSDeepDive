@@ -8,6 +8,8 @@ const PDFDocument = require("pdfkit");
 
 const ITEMS_PER_PAGE = 2;
 
+const priceInCents = (product) => Math.round(product.price * 100);
+
 exports.getProducts = (req, res, next) => {
   const page = +req.query.page || 1;
   let totalItems;
@@ -154,7 +156,7 @@ exports.getCheckout = (req, res, next) => {
             quantity: p.quantity,
             price_data: {
               currency: "usd",
-              unit_amount: p.productId.price * 100,
+              unit_amount: priceInCents(p.productId),
               product_data: {
                 name: p.productId.title,
                 description: p.productId.description,
@@ -163,8 +165,12 @@ exports.getCheckout = (req, res, next) => {
           };
         }),
         customer_email: req.user.email,
+        client_reference_id: req.user._id.toString(),
         success_url:
-          req.protocol + "://" + req.get("host") + "/checkout/success",
+          req.protocol +
+          "://" +
+          req.get("host") +
+          "/checkout/success?session_id={CHECKOUT_SESSION_ID}",
         cancel_url: req.protocol + "://" + req.get("host") + "/checkout/cancel",
       });
     })
@@ -185,13 +191,32 @@ exports.getCheckout = (req, res, next) => {
 };
 
 exports.getCheckoutSuccess = (req, res, next) => {
-  req.user
-    .populate("cart.items.productId")
-    .then((user) => {
+  const sessionId = req.query.session_id;
+  if (typeof sessionId !== "string") {
+    return res.redirect("/cart");
+  }
+  // Anyone can open this URL, so Stripe has to confirm that this user paid for this cart.
+  Promise.all([
+    stripe.checkout.sessions.retrieve(sessionId),
+    req.user.populate("cart.items.productId"),
+  ])
+    .then(([session, user]) => {
+      const total = user.cart.items.reduce(
+        (sum, i) => sum + i.quantity * priceInCents(i.productId),
+        0
+      );
+      if (
+        session.payment_status !== "paid" ||
+        session.client_reference_id !== user._id.toString() ||
+        session.amount_total !== total
+      ) {
+        throw new Error("The payment does not match this cart.");
+      }
       const products = user.cart.items.map((i) => {
         return { quantity: i.quantity, product: { ...i.productId._doc } };
       });
       const order = new Order({
+        stripeSessionId: session.id,
         user: {
           email: req.user.email,
           userId: req.user,
