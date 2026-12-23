@@ -1,6 +1,5 @@
 const Product = require("../models/product");
 const { validationResult } = require("express-validator");
-const { ValidationError } = require("sequelize");
 const mongoose = require("mongoose");
 const fileHelper = require("../util/file");
 
@@ -104,7 +103,7 @@ exports.getEditProduct = (req, res, next) => {
   const prodId = req.params.productId;
   Product.findById(prodId)
     .then((product) => {
-      if (!product) {
+      if (!product || product.userId.toString() !== req.user._id.toString()) {
         return res.redirect("/");
       }
       res.render("admin/edit-product", {
@@ -194,15 +193,12 @@ exports.getProducts = (req, res, next) => {
 
 exports.deleteProduct = (req, res, next) => {
   const prodId = req.params.productId;
-  Product.findById(prodId)
+  Product.findOneAndDelete({ _id: prodId, userId: req.user._id })
     .then((product) => {
       if (!product) {
-        return next(new Error("No product found pal."));
+        return res.status(404).json({ message: "Product not found." });
       }
       fileHelper.deleteFile(product.imageUrl);
-      return Product.deleteOne({ _id: prodId, userId: req.user._id });
-    })
-    .then(() => {
       console.log("DESTROYED PRODUCT");
       res.status(200).json({ message: "Success!" });
     })
